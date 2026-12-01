@@ -35,7 +35,7 @@
 /* ==================== SCREEN SETTINGS (tweak here) ==================== */
 
 /* orientation, 0 to 3, each step turns the image 90 degrees */
-uint8_t g_display_rotation = 0;
+uint8_t g_display_rotation = 2;   /* 2 = turned 180 degrees, the screen is mounted upside down */
 
 /* drawing area width after rotation, in pixels */
 int16_t g_display_width = 320;
