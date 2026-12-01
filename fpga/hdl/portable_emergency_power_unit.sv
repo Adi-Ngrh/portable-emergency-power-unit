@@ -1,46 +1,25 @@
 `timescale 1ns / 1ps
 
-// top level: FSM, FEE, sensor readers and FPGA heartbeat wired together internally
+// top level: ESP32 link, sensor readers, FEE and FSM wired together internally
 module portable_emergency_power_unit #(
-    parameter CLK_FREQ_HZ = 27_000_000,  // 27 MHz internal clock (tang nano 4k), 50 MHz external clock preferred
-    parameter DEBUG_MODE  = 0            // 1 = run without the MCU (testing only), keep 0 in the final build
+    parameter CLK_FREQ_HZ = 27_000_000   // 27 MHz on-board oscillator (tang nano 4k)
 )(
     input  logic clk,
     input  logic reset_n,
 
-    // FSM inputs
-    input  logic boot_success,
-    input  logic mcu_heartbeat,
-    input  logic battery_low,
-    input  logic battery_critical,
-    input  logic manual_shutdown,
-    input  logic shutdown_success,
+    // ESP32 link (UART)
+    input  logic uart_rx,     // from ESP32 GPIO13 (UART2 TX)
+    output logic uart_tx,     // to ESP32 GPIO35 (UART2 RX)
 
-    // FSM outputs
-    output logic system_enable,
-    output logic normal_led,      // on in NORMAL
-    output logic warning_led,     // on in WARNING, SHUTDOWN, RECOVERY
-    output logic critical_led,    // on in CRITICAL
-    output logic buzzer_alert,
-    output logic recovery_mode,
+    // relay and indicators
+    output logic relay_en,    // high = relay closed, drives the relay driver transistor
+    output logic buzzer,      // high in CRITICAL, drives the buzzer driver transistor
+    output logic status_led,  // on-board LED, high in NORMAL
 
-    // heartbeat output to the MCU
-    output logic fpga_heartbeat,  // toggles every 250 ms while the FPGA runs, the MCU only boots once it sees it
-
-    // FEE inputs
+    // Sensor B (INA226) and DS18B20 B
     inout  wire  ina226_scl,  // INA226 voltage/current sensor I2C clock pin (open-drain)
     inout  wire  ina226_sda,  // INA226 voltage/current sensor I2C data pin (open-drain)
-    inout  wire  ds18b20_dq,  // DS18B20 temperature sensor data pin (needs external 4.7k pull-up to 3.3V)
-    input  logic fan_failure,
-    input  logic sensor_failure,
-    input  logic communication_timeout,
-
-    // FEE outputs
-    output logic shutdown_response,
-    output logic warning_response,
-    output logic critical_response,
-    output logic [2:0] fault_code_bus,
-    output logic [1:0] buzzer_pattern
+    inout  wire  ds18b20_dq   // DS18B20 temperature sensor data pin (needs external 4.7k pull-up to 3.3V)
 );
 
     // current resolution shared by ina226_reader and the FEE (microampere per bit), both must use the same value
@@ -57,39 +36,31 @@ module portable_emergency_power_unit #(
     logic temperature_valid;
     logic temperature_error;
 
-    // ==================== FSM (power-state machine) instance ====================
-    power_state_machine #(
-    .CLK_FREQ_HZ (CLK_FREQ_HZ),
-    .DEBUG_MODE  (DEBUG_MODE)
-    ) u_fsm (
-        .clk               (clk),
-        .reset_n           (reset_n),
-        .boot_success      (boot_success),
-        .mcu_heartbeat     (mcu_heartbeat),
-        .battery_low       (battery_low),
-        .battery_critical  (battery_critical),
-        .warning_request   (warning_response), // FEE warning -> FSM
-        .shutdown_request  (shutdown_response), // FEE shutdown -> FSM
-        .critical_request  (critical_response), // FEE latch -> FSM
-        .manual_shutdown   (manual_shutdown),
-        .shutdown_success  (shutdown_success),
+    // internal nets: FEE -> FSM
+    logic critical_fault;
+    logic shutdown_fault;
+    logic [2:0] fee_fault_code;
+    logic sensors_ok;
 
-        .system_enable     (system_enable),
-        .normal_led        (normal_led),
-        .warning_led       (warning_led),
-        .critical_led      (critical_led),
-        .buzzer_alert      (buzzer_alert),
-        .recovery_mode     (recovery_mode)
-    );
+    // internal nets: ESP32 link <-> FSM
+    logic mcu_alive;
+    logic [1:0] mcu_cmd;
+    logic [2:0] state_code;
+    logic [2:0] fault_code;
 
-    // ==================== FPGA heartbeat instance (proof of life for the MCU) ====================
-    fpga_heartbeat #(
+    // ==================== ESP32 link instance (UART frames every 10 ms, both directions) ====================
+    mcu_link #(
     .CLK_FREQ_HZ (CLK_FREQ_HZ)
-    ) u_heartbeat (
+    ) u_mcu_link (
         .clk               (clk),
         .reset_n           (reset_n),
+        .uart_rx           (uart_rx),
+        .uart_tx           (uart_tx),
+        .state_code        (state_code),        // FSM -> ESP32
+        .fault_code        (fault_code),        // FSM -> ESP32
 
-        .heartbeat         (fpga_heartbeat)
+        .mcu_cmd           (mcu_cmd),
+        .mcu_alive         (mcu_alive)
     );
 
     // ==================== DS18B20 temperature reader instance ====================
@@ -135,16 +106,31 @@ module portable_emergency_power_unit #(
         .temperature           (temperature),       // DS18B20 reader -> FEE
         .temperature_valid     (temperature_valid), // DS18B20 reader -> FEE
         .temperature_error     (temperature_error), // DS18B20 reader -> FEE
-        .fan_failure           (fan_failure),
-        .sensor_failure        (sensor_failure),
-        .communication_timeout (communication_timeout),
-        .critical_clear        (1'b0),              // no retry out of CRITICAL, the critical latch is never cleared
 
-        .shutdown_response     (shutdown_response),
-        .warning_response      (warning_response),
-        .critical_response     (critical_response),
-        .fault_code_bus        (fault_code_bus),
-        .buzzer_pattern        (buzzer_pattern)
+        .critical_fault        (critical_fault),
+        .shutdown_fault        (shutdown_fault),
+        .fault_code            (fee_fault_code),
+        .sensors_ok            (sensors_ok)
+    );
+
+    // ==================== FSM (power-state machine) instance ====================
+    power_state_machine #(
+    .CLK_FREQ_HZ (CLK_FREQ_HZ)
+    ) u_fsm (
+        .clk               (clk),
+        .reset_n           (reset_n),
+        .mcu_alive         (mcu_alive),         // ESP32 link -> FSM
+        .mcu_cmd           (mcu_cmd),           // ESP32 link -> FSM
+        .sensors_ok        (sensors_ok),        // FEE -> FSM
+        .critical_fault    (critical_fault),    // FEE -> FSM
+        .shutdown_fault    (shutdown_fault),    // FEE -> FSM
+        .fee_fault_code    (fee_fault_code),    // FEE -> FSM
+
+        .state_code        (state_code),
+        .fault_code        (fault_code),
+        .relay_en          (relay_en),
+        .buzzer            (buzzer),
+        .status_led        (status_led)
     );
 
 endmodule

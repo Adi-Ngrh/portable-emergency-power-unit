@@ -6,13 +6,15 @@
 #include <Arduino.h>
 #include "psu_fee.h"
 
-/* ==================== FAULT LIMITS (tweak here, keep equal to fee.sv) ==================== */
+/* ==================== FAULT LIMITS (tweak here, keep the shared ones equal to fee.sv) ==================== */
 
 /* battery voltage, LiFePO4 4 cells: 13.5 V full at rest, up to 14.6 V while charging, 11.6 V empty */
 #define FEE_OVERVOLTAGE_SET_MV      14800L  /* trip at or above (mV), above the 14.6 V charging voltage */
 #define FEE_OVERVOLTAGE_CLEAR_MV    14400L  /* release below (mV) */
 #define FEE_UNDERVOLTAGE_SET_MV     11600L  /* trip at or below (mV), battery empty (4 x 2.9 V) */
-#define FEE_UNDERVOLTAGE_CLEAR_MV   12000L  /* release above (mV) */
+#define FEE_UNDERVOLTAGE_CLEAR_MV   12000L  /* release above (mV), also the recovery margin */
+#define FEE_BATTERY_LOW_SET_MV      12000L  /* warn at or below (mV), ASSUMPTION, MCU only */
+#define FEE_BATTERY_LOW_CLEAR_MV    12400L  /* release above (mV), ASSUMPTION, MCU only */
 
 /* current, checked in both directions (charging and discharging) */
 #define FEE_OVERCURRENT_SET_MA      20000L  /* trip at or above (mA), GUESS: confirm with the team */
@@ -23,15 +25,13 @@
 
 /* overtemperature (1 LSB = 1/16 degC) */
 #define FEE_OVERTEMP_SET_C          60   /* trip at or above (degC) */
-#define FEE_OVERTEMP_CLEAR_C        55   /* release below (degC) */
+#define FEE_OVERTEMP_CLEAR_C        55   /* release below (degC), also the recovery margin */
 #define FEE_OVERTEMP_READING_COUNT  3U   /* readings needed to trip */
 
 /* ==================== OTHER SETTINGS ==================== */
 
-/* debounce windows */
-#define FEE_FAN_FAILURE_DEBOUNCE_MS            10UL
-#define FEE_SENSOR_FAILURE_DEBOUNCE_MS         1UL
-#define FEE_COMMUNICATION_TIMEOUT_DEBOUNCE_MS  30UL
+/* a read error must last this long to count as a sensor failure */
+#define FEE_SENSOR_FAILURE_DEBOUNCE_MS  1UL
 
 /* overtemperature limits in sensor format */
 #define FEE_OVERTEMP_SET_LEVEL      ((int16_t)(FEE_OVERTEMP_SET_C * 16))
@@ -78,54 +78,64 @@ static bool fee_debounce_update(psu_fee_debounce_t *d, bool raw, uint32_t now_ms
 }
 
 /**
- * @brief Pick fault code and buzzer pattern from the highest active fault.
- * @param fee FEE instance.
+ * @brief Count consecutive readings beyond a limit.
+ * @param[in,out] count Consecutive readings so far.
+ * @param beyond        This reading is beyond the limit.
+ * @param needed        Readings needed to confirm the fault.
  */
-static void fee_priority_encoder(psu_fee_t *fee)
+static void fee_count_reading(uint8_t *count, bool beyond, uint8_t needed)
 {
-    if (fee->overcurrent_valid) {
-        fee->out.fault_code     = FEE_CODE_OVERCURRENT;
-        fee->out.buzzer_pattern = FEE_PATTERN_CRITICAL;
-    }
-    else if (fee->overvoltage_valid) {
-        fee->out.fault_code     = FEE_CODE_OVERVOLTAGE;
-        fee->out.buzzer_pattern = FEE_PATTERN_CRITICAL;
-    }
-    else if (fee->overtemperature_valid) {
-        fee->out.fault_code     = FEE_CODE_OVERTEMPERATURE;
-        fee->out.buzzer_pattern = FEE_PATTERN_SHUTDOWN;
-    }
-    else if (fee->sensor_failure.valid) {
-        fee->out.fault_code     = FEE_CODE_SENSOR_FAILURE;
-        fee->out.buzzer_pattern = FEE_PATTERN_SHUTDOWN;
-    }
-    else if (fee->undervoltage_valid) {
-        fee->out.fault_code     = FEE_CODE_UNDERVOLTAGE;
-        fee->out.buzzer_pattern = FEE_PATTERN_WARNING;
-    }
-    else if (fee->fan_failure.valid) {
-        fee->out.fault_code     = FEE_CODE_FAN_FAILURE;
-        fee->out.buzzer_pattern = FEE_PATTERN_WARNING;
-    }
-    else if (fee->communication_timeout.valid) {
-        fee->out.fault_code     = FEE_CODE_COMMUNICATION_TIMEOUT;
-        fee->out.buzzer_pattern = FEE_PATTERN_WARNING;
+    if (beyond) {
+        if (*count < needed) {
+            (*count)++;
+        }
     }
     else {
-        fee->out.fault_code     = FEE_CODE_DEFAULT;
-        fee->out.buzzer_pattern = FEE_PATTERN_DEFAULT;
+        *count = 0;
     }
 }
 
 /**
- * @brief Reset the FEE, same as fee.sv reset.
+ * @brief Pick the fault code of the highest active fault (trips first, then warnings).
+ * @param fee            FEE instance.
+ * @param sensor_failure Sensor failure confirmed.
+ * @param fan_failure    Fan failure reported by the tach.
+ */
+static void fee_priority_encoder(psu_fee_t *fee, bool sensor_failure, bool fan_failure)
+{
+    if (fee->overcurrent_valid) {
+        fee->out.fault_code = FEE_CODE_OVERCURRENT;
+    }
+    else if (fee->overvoltage_valid) {
+        fee->out.fault_code = FEE_CODE_OVERVOLTAGE;
+    }
+    else if (fee->overtemperature_valid) {
+        fee->out.fault_code = FEE_CODE_OVERTEMPERATURE;
+    }
+    else if (fee->undervoltage_valid) {
+        fee->out.fault_code = FEE_CODE_UNDERVOLTAGE;
+    }
+    else if (sensor_failure) {
+        fee->out.fault_code = FEE_CODE_SENSOR_FAILURE;
+    }
+    else if (fee->battery_low_valid) {
+        fee->out.fault_code = FEE_CODE_BATTERY_LOW;
+    }
+    else if (fan_failure) {
+        fee->out.fault_code = FEE_CODE_FAN_FAILURE;
+    }
+    else {
+        fee->out.fault_code = FEE_CODE_NONE;
+    }
+}
+
+/**
+ * @brief Reset the FEE.
  * @param fee FEE instance.
  */
 void psu_fee_init(psu_fee_t *fee)
 {
-    fee_debounce_reset(&fee->fan_failure);
     fee_debounce_reset(&fee->sensor_failure);
-    fee_debounce_reset(&fee->communication_timeout);
 
     fee->overvoltage_over_limit     = false;
     fee->overvoltage_count          = 0;
@@ -135,6 +145,10 @@ void psu_fee_init(psu_fee_t *fee)
     fee->undervoltage_count         = 0;
     fee->undervoltage_valid         = false;
 
+    fee->battery_low_under_limit    = false;
+    fee->battery_low_count          = 0;
+    fee->battery_low_valid          = false;
+
     fee->overcurrent_over_limit     = false;
     fee->overcurrent_count          = 0;
     fee->overcurrent_valid          = false;
@@ -143,37 +157,27 @@ void psu_fee_init(psu_fee_t *fee)
     fee->overtemperature_count      = 0;
     fee->overtemperature_valid      = false;
 
-    fee->out.shutdown_response = false;
-    fee->out.warning_response  = false;
-    fee->out.critical_response = false;
-    fee->out.fault_code        = FEE_CODE_DEFAULT;
-    fee->out.buzzer_pattern    = FEE_PATTERN_DEFAULT;
+    fee->out.trip_hard      = false;
+    fee->out.trip_soft      = false;
+    fee->out.warning        = false;
+    fee->out.recovery_clear = false;
+    fee->out.fault_code     = FEE_CODE_NONE;
 }
 
 /**
- * @brief Run one FEE update: debounce, voltage, current, overtemperature, classify, encode, latch.
+ * @brief Run one FEE update: sensor failure, voltage, current, overtemperature, classify, encode.
  * @param fee FEE instance.
  * @param in  FEE inputs.
  */
 void psu_fee_update(psu_fee_t *fee, const psu_fee_inputs_t *in)
 {
     uint32_t now_ms = millis();
+    int32_t  current_size;
+    bool     sensor_failure;
 
-    int32_t current_size;
-    bool    fan_failure_valid;
-    bool    sensor_failure_valid;
-    bool    communication_timeout_valid;
-    bool    critical_now;
-
-    /* debounce */
-    fan_failure_valid = fee_debounce_update(&fee->fan_failure, in->fan_failure,
-                                            now_ms, FEE_FAN_FAILURE_DEBOUNCE_MS);
-    sensor_failure_valid = fee_debounce_update(&fee->sensor_failure,
-                                               in->sensor_failure || in->temperature_error,
-                                               now_ms, FEE_SENSOR_FAILURE_DEBOUNCE_MS);
-    communication_timeout_valid = fee_debounce_update(&fee->communication_timeout,
-                                                      in->communication_timeout,
-                                                      now_ms, FEE_COMMUNICATION_TIMEOUT_DEBOUNCE_MS);
+    /* a read error that lasts counts as a sensor failure */
+    sensor_failure = fee_debounce_update(&fee->sensor_failure, in->power_error || in->temperature_error,
+                                         now_ms, FEE_SENSOR_FAILURE_DEBOUNCE_MS);
 
     /* voltage and current: hysteresis, then N consecutive readings beyond the limit */
     if (in->power_valid) {
@@ -184,15 +188,7 @@ void psu_fee_update(psu_fee_t *fee, const psu_fee_inputs_t *in)
         else if (in->voltage_mv < FEE_OVERVOLTAGE_CLEAR_MV) {
             fee->overvoltage_over_limit = false;
         }
-
-        if (fee->overvoltage_over_limit) {
-            if (fee->overvoltage_count < FEE_POWER_READING_COUNT) {
-                fee->overvoltage_count++;
-            }
-        }
-        else {
-            fee->overvoltage_count = 0;
-        }
+        fee_count_reading(&fee->overvoltage_count, fee->overvoltage_over_limit, FEE_POWER_READING_COUNT);
 
         /* undervoltage: trip at or below the set level, release above the clear level */
         if (in->voltage_mv <= FEE_UNDERVOLTAGE_SET_MV) {
@@ -201,15 +197,16 @@ void psu_fee_update(psu_fee_t *fee, const psu_fee_inputs_t *in)
         else if (in->voltage_mv > FEE_UNDERVOLTAGE_CLEAR_MV) {
             fee->undervoltage_under_limit = false;
         }
+        fee_count_reading(&fee->undervoltage_count, fee->undervoltage_under_limit, FEE_POWER_READING_COUNT);
 
-        if (fee->undervoltage_under_limit) {
-            if (fee->undervoltage_count < FEE_POWER_READING_COUNT) {
-                fee->undervoltage_count++;
-            }
+        /* battery low: same idea, higher limits, only a warning */
+        if (in->voltage_mv <= FEE_BATTERY_LOW_SET_MV) {
+            fee->battery_low_under_limit = true;
         }
-        else {
-            fee->undervoltage_count = 0;
+        else if (in->voltage_mv > FEE_BATTERY_LOW_CLEAR_MV) {
+            fee->battery_low_under_limit = false;
         }
+        fee_count_reading(&fee->battery_low_count, fee->battery_low_under_limit, FEE_POWER_READING_COUNT);
 
         /* overcurrent: the sign of the current depends on its direction, so use its size */
         current_size = in->current_ma;
@@ -223,18 +220,11 @@ void psu_fee_update(psu_fee_t *fee, const psu_fee_inputs_t *in)
         else if (current_size < FEE_OVERCURRENT_CLEAR_MA) {
             fee->overcurrent_over_limit = false;
         }
-
-        if (fee->overcurrent_over_limit) {
-            if (fee->overcurrent_count < FEE_POWER_READING_COUNT) {
-                fee->overcurrent_count++;
-            }
-        }
-        else {
-            fee->overcurrent_count = 0;
-        }
+        fee_count_reading(&fee->overcurrent_count, fee->overcurrent_over_limit, FEE_POWER_READING_COUNT);
     }
     fee->overvoltage_valid  = (fee->overvoltage_count >= FEE_POWER_READING_COUNT);
     fee->undervoltage_valid = (fee->undervoltage_count >= FEE_POWER_READING_COUNT);
+    fee->battery_low_valid  = (fee->battery_low_count >= FEE_POWER_READING_COUNT);
     fee->overcurrent_valid  = (fee->overcurrent_count >= FEE_POWER_READING_COUNT);
 
     /* overtemperature: hysteresis, then N consecutive hot readings */
@@ -245,30 +235,17 @@ void psu_fee_update(psu_fee_t *fee, const psu_fee_inputs_t *in)
         else if (in->temperature < FEE_OVERTEMP_CLEAR_LEVEL) {
             fee->overtemperature_over_limit = false;
         }
-
-        if (fee->overtemperature_over_limit) {
-            if (fee->overtemperature_count < FEE_OVERTEMP_READING_COUNT) {
-                fee->overtemperature_count++;
-            }
-        }
-        else {
-            fee->overtemperature_count = 0;
-        }
+        fee_count_reading(&fee->overtemperature_count, fee->overtemperature_over_limit, FEE_OVERTEMP_READING_COUNT);
     }
     fee->overtemperature_valid = (fee->overtemperature_count >= FEE_OVERTEMP_READING_COUNT);
 
     /* fault classes */
-    fee->out.warning_response  = fee->undervoltage_valid || fan_failure_valid || communication_timeout_valid;
-    fee->out.shutdown_response = fee->overtemperature_valid || sensor_failure_valid;
-    critical_now               = fee->overcurrent_valid || fee->overvoltage_valid;
+    fee->out.trip_hard = fee->overcurrent_valid || fee->overvoltage_valid;
+    fee->out.trip_soft = fee->undervoltage_valid || fee->overtemperature_valid;
+    fee->out.warning   = sensor_failure || fee->battery_low_valid || in->fan_failure;
 
-    fee_priority_encoder(fee);
+    /* recovery guard: the release levels are the margin, and the readings must be trustworthy */
+    fee->out.recovery_clear = !fee->undervoltage_under_limit && !fee->overtemperature_over_limit && !sensor_failure;
 
-    /* critical latch, active fault wins over clear */
-    if (critical_now) {
-        fee->out.critical_response = true;
-    }
-    else if (in->critical_clear) {
-        fee->out.critical_response = false;
-    }
+    fee_priority_encoder(fee, sensor_failure, in->fan_failure);
 }

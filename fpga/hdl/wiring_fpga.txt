@@ -1,0 +1,27 @@
+WIRING TO TANG NANO 4K
+
+INA226 (SENSOR B)
+VCC        -> 3V3
+GND        -> GND
+SDA        -> pin 46
+SCL        -> pin 44
+A0, A1     -> GND
+
+DS18B20 (B)
+VDD        -> 3V3
+GND        -> GND
+DQ         -> pin 43
+
+ESP32 (UART)
+UART_TX    -> pin 41 (to ESP32 GPIO35)
+UART_RX    -> pin 42 (from ESP32 GPIO13)
+GND        -> ESP32 GND
+
+RELAY
+RELAY_EN   -> pin 40 (relay driver)
+
+BUZZER
+BUZZER     -> pin 39 (buzzer driver)
+
+STATUS LED
+on-board LED (pin 10), no wire

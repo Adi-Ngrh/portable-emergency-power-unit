@@ -7,6 +7,7 @@
 #include "psu_temperature_sensor.h"
 #include "psu_fsm.h"
 #include "psu_fee.h"
+#include "psu_fpga_link.h"
 #include "psu_event_log.h"
 #include "psu_ui_layout.h"
 
@@ -26,10 +27,10 @@ typedef enum
 typedef struct
 {
     psu_fsm_state_t      state;
-    psu_fee_code_t       fault_code;        /* highest active fault */
-    bool                 debug_mode;        /* MCU runs without the FPGA, see DEBUG_MODE in the .ino */
-    bool                 fpga_alive;        /* FPGA heartbeat seen, fpga_fault_code is valid */
-    psu_fee_code_t       fpga_fault_code;   /* highest active fault on the FPGA */
+    psu_fee_code_t       fault_code;        /* highest active MCU fault */
+    bool                 fpga_alive;        /* valid FPGA frame within the link timeout, fpga_state is valid */
+    psu_fpga_state_t     fpga_state;        /* FPGA state from the last frame */
+    psu_fpga_fault_t     fpga_fault;        /* FPGA fault, valid only in SHUTDOWN / CRITICAL */
     int8_t               battery_percent;   /* 0 to 100, -1 = unknown */
     int8_t               wifi_level;        /* 0 to 3 bars, -1 = no Wi-Fi */
     psu_display_switch_t charge;            /* charging module, charging the PSU */

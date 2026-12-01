@@ -7,8 +7,7 @@ module ina226_reader #(
     parameter INA226_ADDRESS        = 7'h40,    // 7-bit I2C address of the INA226 (0x40 when A0 and A1 are tied to GND)
     parameter SHUNT_RESISTANCE_MOHM = 10,       // shunt resistor value in milliohm (placeholder, must match the hardware)
     parameter CURRENT_LSB_UA        = 1000,     // current resolution in microampere per bit (1000 = 1 mA per bit)
-    parameter CONFIG_VALUE          = 16'h4127, // configuration register (0x4127 = INA226 default: no averaging, 1.1 ms conversions, continuous)
-    parameter CONVERSION_TIME_US    = 2500      // wait before reading, must be longer than one shunt + bus conversion (2 x 1.1 ms)
+    parameter CONFIG_VALUE          = 16'h4007  // configuration register (0x4007: no averaging, 140 us shunt and bus conversions, continuous)
 )(
     input  logic clk,
     input  logic reset_n,
@@ -36,9 +35,8 @@ localparam logic [15:0] CALIBRATION_VALUE = 5_120_000 / (CURRENT_LSB_UA * SHUNT_
 // I2C speed setting for i2c_master: prescale = clock frequency / (I2C frequency * 4)
 localparam logic [15:0] I2C_PRESCALE = CLK_FREQ_HZ / (I2C_FREQ_HZ * 4);
 
-// timing in clock cycles
-localparam integer CONVERSION_CYCLES = CONVERSION_TIME_US * (CLK_FREQ_HZ / 1_000_000);
-localparam integer TIMEOUT_CYCLES    = CONVERSION_CYCLES + 20 * (CLK_FREQ_HZ / 1_000);  // one full measurement must finish within conversion time + 20 ms
+// one full measurement must finish within 20 ms (for example a stuck I2C line), in clock cycles
+localparam integer TIMEOUT_CYCLES = 20 * (CLK_FREQ_HZ / 1_000);
 
 // register operations the transaction engine can do
 typedef enum logic
@@ -64,17 +62,16 @@ typedef enum logic [3:0]
     TR_WAIT_BUS_IDLE      = 4'd11   // waiting for the I2C master to finish (stop condition sent)
 } tr_state_e;
 
-// sequence states (one full measurement)
+// sequence states (setup once, then one measurement after the other)
 typedef enum logic [2:0]
 {
-    SEQ_START             = 3'd0,  // start a new measurement
+    SEQ_START             = 3'd0,  // start the setup (after reset or an error)
     SEQ_WRITE_CONFIG      = 3'd1,  // writing the configuration register
     SEQ_WRITE_CALIBRATION = 3'd2,  // writing the calibration register
-    SEQ_CHECK_CALIBRATION = 3'd3,  // reading the calibration register back to check the connection
-    SEQ_WAIT_CONVERSION   = 3'd4,  // waiting for a fresh conversion
-    SEQ_READ_BUS_VOLTAGE  = 3'd5,  // reading the bus voltage register
-    SEQ_READ_CURRENT      = 3'd6,  // reading the current register
-    SEQ_UPDATE_OUTPUTS    = 3'd7   // updating the outputs
+    SEQ_READ_BUS_VOLTAGE  = 3'd3,  // reading the bus voltage register
+    SEQ_READ_CURRENT      = 3'd4,  // reading the current register
+    SEQ_CHECK_CALIBRATION = 3'd5,  // reading the calibration register back (a reset INA226 would read 0 A)
+    SEQ_UPDATE_OUTPUTS    = 3'd6   // updating the outputs
 } seq_state_e;
 
 // synchronizer registers for the I2C pins
@@ -116,7 +113,6 @@ tr_state_e tr_state;
 
 // sequence FSM registers
 seq_state_e seq_state;
-logic [31:0] wait_counter;      // counts clock cycles during the conversion wait
 logic [31:0] timeout_counter;   // counts clock cycles since the start of the current measurement
 logic [15:0] bus_voltage_reading;
 logic [15:0] current_reading;
@@ -356,7 +352,7 @@ end
 
 
 
-// sequence FSM: write config, write calibration, check calibration, wait, read bus voltage, read current, repeat
+// sequence FSM: write config and calibration once, then read bus voltage, current and calibration again and again
 always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
         seq_state <= SEQ_START;
@@ -364,7 +360,6 @@ always_ff @(posedge clk or negedge reset_n) begin
         op_type <= OP_WRITE_REGISTER;
         op_register <= 8'd0;
         op_write_value <= 16'd0;
-        wait_counter <= 32'd0;
         timeout_counter <= 32'd0;
         i2c_reset <= 1'b0;
         bus_voltage_reading <= 16'd0;
@@ -387,7 +382,7 @@ always_ff @(posedge clk or negedge reset_n) begin
             seq_state <= SEQ_START;
         end
         else begin
-            if (seq_state == SEQ_START) begin
+            if (seq_state == SEQ_START || seq_state == SEQ_UPDATE_OUTPUTS) begin
                 timeout_counter <= 32'd0;
             end
             else begin
@@ -427,35 +422,10 @@ always_ff @(posedge clk or negedge reset_n) begin
                         end
                         else begin
                             op_type <= OP_READ_REGISTER;
-                            op_register <= REG_CALIBRATION;
+                            op_register <= REG_BUS_VOLTAGE;
                             op_start <= 1'b1;
-                            seq_state <= SEQ_CHECK_CALIBRATION;
+                            seq_state <= SEQ_READ_BUS_VOLTAGE;
                         end
-                    end
-                end
-
-                SEQ_CHECK_CALIBRATION: begin
-                    if (op_done) begin
-                        if (op_failed || op_read_value != CALIBRATION_VALUE) begin
-                            measurement_error <= 1'b1;  // no answer or wrong value read back (for example SDA stuck low)
-                            seq_state <= SEQ_START;
-                        end
-                        else begin
-                            wait_counter <= 32'd0;
-                            seq_state <= SEQ_WAIT_CONVERSION;
-                        end
-                    end
-                end
-
-                SEQ_WAIT_CONVERSION: begin
-                    if (wait_counter == CONVERSION_CYCLES - 1) begin
-                        op_type <= OP_READ_REGISTER;
-                        op_register <= REG_BUS_VOLTAGE;
-                        op_start <= 1'b1;
-                        seq_state <= SEQ_READ_BUS_VOLTAGE;
-                    end
-                    else begin
-                        wait_counter <= wait_counter + 1'b1;
                     end
                 end
 
@@ -483,6 +453,21 @@ always_ff @(posedge clk or negedge reset_n) begin
                         end
                         else begin
                             current_reading <= op_read_value;
+                            op_type <= OP_READ_REGISTER;
+                            op_register <= REG_CALIBRATION;
+                            op_start <= 1'b1;
+                            seq_state <= SEQ_CHECK_CALIBRATION;
+                        end
+                    end
+                end
+
+                SEQ_CHECK_CALIBRATION: begin
+                    if (op_done) begin
+                        if (op_failed || op_read_value != CALIBRATION_VALUE) begin
+                            measurement_error <= 1'b1;  // no answer, wrong value (SDA stuck low) or the INA226 was reset, set it up again
+                            seq_state <= SEQ_START;
+                        end
+                        else begin
                             seq_state <= SEQ_UPDATE_OUTPUTS;
                         end
                     end
@@ -493,7 +478,10 @@ always_ff @(posedge clk or negedge reset_n) begin
                     current <= current_reading;
                     measurement_valid <= 1'b1;
                     measurement_error <= 1'b0;
-                    seq_state <= SEQ_START;
+                    op_type <= OP_READ_REGISTER;
+                    op_register <= REG_BUS_VOLTAGE;
+                    op_start <= 1'b1;
+                    seq_state <= SEQ_READ_BUS_VOLTAGE;
                 end
 
                 default: begin

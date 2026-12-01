@@ -3,7 +3,8 @@
 // DS18B20 temperature reader over 1-Wire (single sensor on the line, externally powered)
 module ds18b20_reader #(
     parameter CLK_FREQ_HZ,
-    parameter CONVERSION_TIME_MS = 750  // time to wait for a temperature conversion (750 ms = DS18B20 worst case at 12-bit)
+    parameter CONVERSION_TIME_MS = 94,     // time to wait for a temperature conversion (93.75 ms = DS18B20 worst case at 9-bit)
+    parameter RESOLUTION_CONFIG  = 8'h1F   // configuration register written every cycle (0x1F = 9-bit, 0.5 °C steps)
 )(
     input  logic clk,
     input  logic reset_n,
@@ -20,7 +21,9 @@ module ds18b20_reader #(
 // DS18B20 commands
 localparam logic [7:0] CMD_SKIP_ROM        = 8'hCC;
 localparam logic [7:0] CMD_CONVERT_T       = 8'h44;
-localparam logic [7:0] CMD_READ_SCRATCHPAD = 8'hBE;
+localparam logic [7:0] CMD_READ_SCRATCHPAD  = 8'hBE;
+localparam logic [7:0] CMD_WRITE_SCRATCHPAD = 8'h4E;
+localparam logic [7:0] ALARM_LIMIT_UNUSED   = 8'h00;  // TH and TL alarm bytes, the alarm function is not used
 
 // 1-Wire timing (from DS18B20 datasheet), converted from microseconds to clock cycles
 localparam integer CLOCKS_PER_US         = CLK_FREQ_HZ / 1_000_000;
@@ -45,16 +48,20 @@ typedef enum logic [1:0]
 // sequence states (one full temperature reading)
 typedef enum logic [3:0]
 {
-    SEQ_START            = 4'd0,  // check that the line is idle (high), then send reset
-    SEQ_RESET_1          = 4'd1,  // reset before starting a conversion
-    SEQ_SKIP_ROM_1       = 4'd2,  // sending Skip ROM command
-    SEQ_CONVERT_T        = 4'd3,  // sending Convert T command
-    SEQ_WAIT_CONVERSION  = 4'd4,  // waiting for the sensor to finish converting
-    SEQ_RESET_2          = 4'd5,  // reset before reading the result
-    SEQ_SKIP_ROM_2       = 4'd6,  // sending Skip ROM command
-    SEQ_READ_SCRATCHPAD  = 4'd7,  // sending Read Scratchpad command
-    SEQ_READ_DATA        = 4'd8,  // reading the 9 scratchpad bytes
-    SEQ_CHECK_CRC        = 4'd9   // checking CRC and updating the outputs
+    SEQ_START            = 4'd0,   // check that the line is idle (high), then send reset
+    SEQ_RESET_1          = 4'd1,   // reset before writing the resolution
+    SEQ_SKIP_ROM_1       = 4'd2,   // sending Skip ROM command
+    SEQ_WRITE_SCRATCHPAD = 4'd3,   // sending Write Scratchpad command
+    SEQ_WRITE_SETTINGS   = 4'd4,   // sending TH, TL and the resolution byte
+    SEQ_RESET_2          = 4'd5,   // reset before starting a conversion
+    SEQ_SKIP_ROM_2       = 4'd6,   // sending Skip ROM command
+    SEQ_CONVERT_T        = 4'd7,   // sending Convert T command
+    SEQ_WAIT_CONVERSION  = 4'd8,   // waiting for the sensor to finish converting
+    SEQ_RESET_3          = 4'd9,   // reset before reading the result
+    SEQ_SKIP_ROM_3       = 4'd10,  // sending Skip ROM command
+    SEQ_READ_SCRATCHPAD  = 4'd11,  // sending Read Scratchpad command
+    SEQ_READ_DATA        = 4'd12,  // reading the 9 scratchpad bytes
+    SEQ_CHECK_CRC        = 4'd13   // checking CRC and updating the outputs
 } seq_state_e;
 
 // synchronizer registers for the data pin
@@ -87,7 +94,7 @@ logic bit_read_value;      // value of that bit
 // sequence FSM registers
 seq_state_e seq_state;
 logic [31:0] wait_counter;      // counts clock cycles during the conversion wait
-logic [3:0] byte_index;         // which scratchpad byte is being read (0 to 8)
+logic [3:0] byte_index;         // which scratchpad byte is being written (0 to 2) or read (0 to 8)
 logic [7:0] temperature_low_byte;
 logic [7:0] temperature_high_byte;
 logic [7:0] config_byte;        // scratchpad byte 4, its lowest 5 bits are always 1 on a real DS18B20
@@ -245,7 +252,7 @@ end
 
 
 
-// sequence FSM: reset, convert, wait, reset, read scratchpad, check CRC, repeat
+// sequence FSM: reset, write resolution, reset, convert, wait, reset, read scratchpad, check CRC, repeat
 always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
         seq_state <= SEQ_START;
@@ -298,33 +305,41 @@ always_ff @(posedge clk or negedge reset_n) begin
             SEQ_SKIP_ROM_1: begin
                 if (op_done) begin
                     op_type <= OP_WRITE_BYTE;
-                    op_write_byte <= CMD_CONVERT_T;
+                    op_write_byte <= CMD_WRITE_SCRATCHPAD;
                     op_start <= 1'b1;
-                    seq_state <= SEQ_CONVERT_T;
+                    seq_state <= SEQ_WRITE_SCRATCHPAD;
                 end
             end
 
-            SEQ_CONVERT_T: begin
+            SEQ_WRITE_SCRATCHPAD: begin
                 if (op_done) begin
-                    wait_counter <= 32'd0;
-                    seq_state <= SEQ_WAIT_CONVERSION;
+                    byte_index <= 4'd0;
+                    op_type <= OP_WRITE_BYTE;
+                    op_write_byte <= ALARM_LIMIT_UNUSED;  // TH
+                    op_start <= 1'b1;
+                    seq_state <= SEQ_WRITE_SETTINGS;
                 end
             end
 
-            SEQ_WAIT_CONVERSION: begin
-                if (wait_counter == CONVERSION_CYCLES - 1) begin
-                    if (dq_sync == 1'b1) begin
+            SEQ_WRITE_SETTINGS: begin
+                if (op_done) begin
+                    if (byte_index == 4'd2) begin
                         op_type <= OP_RESET;
                         op_start <= 1'b1;
-                        seq_state <= SEQ_RESET_2;
+                        seq_state <= SEQ_RESET_2;  // TH, TL and resolution sent
+                    end
+                    else if (byte_index == 4'd1) begin
+                        byte_index <= 4'd2;
+                        op_type <= OP_WRITE_BYTE;
+                        op_write_byte <= RESOLUTION_CONFIG;
+                        op_start <= 1'b1;
                     end
                     else begin
-                        temperature_error <= 1'b1;  // line stuck low
-                        seq_state <= SEQ_START;
+                        byte_index <= 4'd1;
+                        op_type <= OP_WRITE_BYTE;
+                        op_write_byte <= ALARM_LIMIT_UNUSED;  // TL
+                        op_start <= 1'b1;
                     end
-                end
-                else begin
-                    wait_counter <= wait_counter + 1'b1;
                 end
             end
 
@@ -344,6 +359,54 @@ always_ff @(posedge clk or negedge reset_n) begin
             end
 
             SEQ_SKIP_ROM_2: begin
+                if (op_done) begin
+                    op_type <= OP_WRITE_BYTE;
+                    op_write_byte <= CMD_CONVERT_T;
+                    op_start <= 1'b1;
+                    seq_state <= SEQ_CONVERT_T;
+                end
+            end
+
+            SEQ_CONVERT_T: begin
+                if (op_done) begin
+                    wait_counter <= 32'd0;
+                    seq_state <= SEQ_WAIT_CONVERSION;
+                end
+            end
+
+            SEQ_WAIT_CONVERSION: begin
+                if (wait_counter == CONVERSION_CYCLES - 1) begin
+                    if (dq_sync == 1'b1) begin
+                        op_type <= OP_RESET;
+                        op_start <= 1'b1;
+                        seq_state <= SEQ_RESET_3;
+                    end
+                    else begin
+                        temperature_error <= 1'b1;  // line stuck low
+                        seq_state <= SEQ_START;
+                    end
+                end
+                else begin
+                    wait_counter <= wait_counter + 1'b1;
+                end
+            end
+
+            SEQ_RESET_3: begin
+                if (op_done) begin
+                    if (presence_detected) begin
+                        op_type <= OP_WRITE_BYTE;
+                        op_write_byte <= CMD_SKIP_ROM;
+                        op_start <= 1'b1;
+                        seq_state <= SEQ_SKIP_ROM_3;
+                    end
+                    else begin
+                        temperature_error <= 1'b1;  // no sensor answered
+                        seq_state <= SEQ_START;
+                    end
+                end
+            end
+
+            SEQ_SKIP_ROM_3: begin
                 if (op_done) begin
                     op_type <= OP_WRITE_BYTE;
                     op_write_byte <= CMD_READ_SCRATCHPAD;

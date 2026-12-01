@@ -301,8 +301,8 @@ static void display_status_texts(psu_display_data_t *data, const psu_display_sta
     display_set_switch_badge(data, UI_FIELD_USB_A, "USB-A", status->usb_a);
     display_set_switch_badge(data, UI_FIELD_USB_C, "USB-C", status->usb_c);
 
-    /* active fault */
-    if (status->fault_code == FEE_CODE_DEFAULT) {
+    /* active MCU fault */
+    if (status->fault_code == FEE_CODE_NONE) {
         display_set_field(data, UI_FIELD_ACTIVE_FAULT, "ACTIVE: NONE", UI_COLOR_DIM, UI_COLOR_BG);
     }
     else {
@@ -311,21 +311,21 @@ static void display_status_texts(psu_display_data_t *data, const psu_display_sta
                           display_level_color(psu_event_log_fault_level(status->fault_code)), UI_COLOR_BG);
     }
 
-    /* FPGA fault, "DEBUG" when running without the FPGA, "--" while its heartbeat is missing (pins mean nothing then) */
-    if (status->debug_mode) {
-        display_set_field(data, UI_FIELD_FPGA_FAULT, "FPGA: DEBUG",
-                          display_level_color(EVENT_LEVEL_WARNING), UI_COLOR_BG);
-    }
-    else if (!status->fpga_alive) {
+    /* FPGA: "--" while the link is down, its fault code in SHUTDOWN / CRITICAL, else its state */
+    if (!status->fpga_alive) {
         display_set_field(data, UI_FIELD_FPGA_FAULT, "FPGA: --", UI_COLOR_DIM, UI_COLOR_BG);
     }
-    else if (status->fpga_fault_code == FEE_CODE_DEFAULT) {
-        display_set_field(data, UI_FIELD_FPGA_FAULT, "FPGA: NONE", UI_COLOR_DIM, UI_COLOR_BG);
+    else if (status->fpga_state == FPGA_STATE_SHUTDOWN) {
+        snprintf(text, sizeof(text), "FPGA: E%u", (unsigned int)status->fpga_fault);
+        display_set_field(data, UI_FIELD_FPGA_FAULT, text, display_level_color(EVENT_LEVEL_SHUTDOWN), UI_COLOR_BG);
+    }
+    else if (status->fpga_state == FPGA_STATE_CRITICAL) {
+        snprintf(text, sizeof(text), "FPGA: E%u", (unsigned int)status->fpga_fault);
+        display_set_field(data, UI_FIELD_FPGA_FAULT, text, display_level_color(EVENT_LEVEL_CRITICAL), UI_COLOR_BG);
     }
     else {
-        snprintf(text, sizeof(text), "FPGA: E%u", (unsigned int)status->fpga_fault_code);
-        fg = display_level_color(psu_event_log_fault_level(status->fpga_fault_code));
-        display_set_field(data, UI_FIELD_FPGA_FAULT, text, fg, UI_COLOR_BG);
+        snprintf(text, sizeof(text), "FPGA: %s", psu_event_log_fpga_state_name(status->fpga_state));
+        display_set_field(data, UI_FIELD_FPGA_FAULT, text, UI_COLOR_DIM, UI_COLOR_BG);
     }
 }
 
@@ -372,10 +372,10 @@ static void display_log_texts(psu_display_data_t *data, const psu_event_log_t *l
 void psu_display_status_init(psu_display_status_t *status)
 {
     status->state           = FSM_STATE_OFF;
-    status->fault_code      = FEE_CODE_DEFAULT;
-    status->debug_mode      = false;
+    status->fault_code      = FEE_CODE_NONE;
     status->fpga_alive      = false;
-    status->fpga_fault_code = FEE_CODE_DEFAULT;
+    status->fpga_state      = FPGA_STATE_OFF;
+    status->fpga_fault      = FPGA_FAULT_OVERCURRENT;
     status->battery_percent = -1;
     status->wifi_level      = -1;
     status->charge          = DISPLAY_SWITCH_OFF;
