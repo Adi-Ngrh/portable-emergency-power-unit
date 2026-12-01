@@ -3,11 +3,14 @@
 
 #include <stdbool.h>
 
-/* ==================== SENSOR A AND DS18B20 A ==================== */
+/* ==================== SENSORS A1, A2 AND DS18B20 A ==================== */
 
-#define SDA_PIN         21     /* I2C SDA, Sensor A (INA226) */
-#define SCL_PIN         22     /* I2C SCL, Sensor A (INA226) */
-#define DS18B20_PIN     4      /* OneWire bus, DS18B20 A */
+#define SDA_PIN         21     /* I2C bus 1 SDA, Sensor A1 (INA226, charging system path) */
+#define SCL_PIN         22     /* I2C bus 1 SCL, Sensor A1 */
+#define SDA2_PIN        25     /* I2C bus 2 SDA, Sensor A2 (INA226, PSU charging port path) */
+#define SCL2_PIN        26     /* I2C bus 2 SCL, Sensor A2 */
+#define DS18B20_PIN     4      /* OneWire bus, both DS18B20 A sensors share it */
+#define DS18B20_COUNT   2      /* sensors on the bus, the higher temperature is used */
 #define DS18B20_INSTALLED 0    /* 0 = not soldered yet, its self-test check and reads are skipped; set 1 once soldered */
 
 /* ==================== FAN TACH ==================== */
@@ -33,7 +36,7 @@
 /* ==================== I2C BUS ==================== */
 
 #define I2C_CLOCK_HZ    100000UL   /* 100 kHz */
-#define INA226_ADDR     0x40       /* A0 and A1 tied to GND */
+#define INA226_ADDR     0x40       /* both modules, one per I2C bus */
 
 #ifdef __cplusplus
 extern "C" {

@@ -8,7 +8,12 @@
 extern "C" {
 #endif
 
-/* power reading from the INA226 */
+/* power sensors, one INA226 on each I2C bus */
+#define PSU_POWER_SENSOR_A1     0   /* charging system path (relay 1), bus voltage = battery voltage */
+#define PSU_POWER_SENSOR_A2     1   /* PSU charging port path (relay 2) */
+#define PSU_POWER_SENSOR_COUNT  2
+
+/* power reading from one INA226 */
 typedef struct
 {
     int32_t voltage_mv;  /* bus voltage, mV */
@@ -18,8 +23,8 @@ typedef struct
     bool    error;       /* last read failed */
 } psu_power_reading_t;
 
-bool psu_power_sensor_init(void);
-void psu_power_read(psu_power_reading_t *reading);
+bool psu_power_sensor_init(uint8_t sensor);
+void psu_power_read(uint8_t sensor, psu_power_reading_t *reading);
 
 #ifdef __cplusplus
 }

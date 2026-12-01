@@ -53,12 +53,16 @@ typedef enum
     UI_FIELD_WIFI,
     UI_FIELD_BATTERY_ICON,
     UI_FIELD_BATTERY_PERCENT,
-    UI_FIELD_VOLTAGE,
-    UI_FIELD_CURRENT,
-    UI_FIELD_POWER,
+    UI_FIELD_OUTPUT_VOLTAGE,                         /* Sensor A1, charging system path */
+    UI_FIELD_OUTPUT_CURRENT,
+    UI_FIELD_OUTPUT_POWER,
+    UI_FIELD_OUTPUT_RELAY,                           /* relay 1 */
+    UI_FIELD_CHARGE_VOLTAGE,                         /* Sensor A2, PSU charging port path */
+    UI_FIELD_CHARGE_CURRENT,
+    UI_FIELD_CHARGE_POWER,
+    UI_FIELD_CHARGE_RELAY,                           /* relay 2 */
     UI_FIELD_TEMPERATURE,
     UI_FIELD_FAN,
-    UI_FIELD_CHARGE,
     UI_FIELD_AC,
     UI_FIELD_USB_A,
     UI_FIELD_USB_C,

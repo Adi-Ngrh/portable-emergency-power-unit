@@ -31,7 +31,7 @@ typedef enum
     FPGA_FAULT_SPARE           = 7
 } psu_fpga_fault_t;
 
-/* command to the FPGA, CMD[1:0] of the ESP32 frame */
+/* command to the FPGA, CMD[1:0] of the ESP32 frame (bit 2 is CHARGE_STOP, sent separately) */
 typedef enum
 {
     LINK_CMD_NONE      = 0,
@@ -47,10 +47,11 @@ typedef struct
     bool             lost;    /* frames stopped, or none came after start: protection chip fault */
     psu_fpga_state_t state;   /* from the last valid frame */
     psu_fpga_fault_t fault;   /* from the last valid frame */
+    bool             relay2_closed;  /* relay 2 (PSU charging port) state from the last valid frame */
 } psu_fpga_status_t;
 
 void psu_fpga_link_init(void);
-void psu_fpga_link_update(bool send, psu_link_cmd_t cmd, psu_fpga_status_t *status);
+void psu_fpga_link_update(bool send, psu_link_cmd_t cmd, bool charge_stop, psu_fpga_status_t *status);
 
 #ifdef __cplusplus
 }

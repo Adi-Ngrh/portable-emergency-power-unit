@@ -177,10 +177,10 @@ static uint16_t display_level_color(psu_event_level_t level)
 }
 
 /**
- * @brief Fill a port badge: "--" when unknown, OFF, or ON.
+ * @brief Fill an on/off badge: "--" when unknown, OFF, or ON.
  * @param[in,out] data Display data.
  * @param field        Badge field.
- * @param name         Port name, e.g. "CHARGE".
+ * @param name         Name shown before the state, e.g. "AC".
  * @param state        Port state.
  */
 static void display_set_switch_badge(psu_display_data_t *data, psu_ui_field_t field,
@@ -203,26 +203,45 @@ static void display_set_switch_badge(psu_display_data_t *data, psu_ui_field_t fi
 }
 
 /**
- * @brief Refresh voltage, current, power and temperature texts, "--" when not current.
+ * @brief Refresh the voltage, current and power texts of one power row, "--" when not current.
+ * @param[in,out] data Display data.
+ * @param power        Values of the row's sensor.
+ * @param voltage      Voltage field of the row.
+ * @param current      Current field of the row.
+ * @param watts        Power field of the row.
+ */
+static void display_power_texts(psu_display_data_t *data, const psu_display_power_t *power,
+                                psu_ui_field_t voltage, psu_ui_field_t current, psu_ui_field_t watts)
+{
+    char text[UI_TEXT_LEN];
+
+    if (power->ok) {
+        display_format(text, sizeof(text), power->voltage_mv, DISPLAY_VOLTAGE_DECIMALS, "V");
+        display_set_field(data, voltage, text, UI_COLOR_TEXT, UI_COLOR_BG);
+        display_format(text, sizeof(text), power->current_ma, DISPLAY_CURRENT_DECIMALS, "A");
+        display_set_field(data, current, text, UI_COLOR_TEXT, UI_COLOR_BG);
+        display_format(text, sizeof(text), power->power_mw, DISPLAY_POWER_DECIMALS, "W");
+        display_set_field(data, watts, text, UI_COLOR_TEXT, UI_COLOR_BG);
+    }
+    else {
+        display_set_field(data, voltage, "-- V", UI_COLOR_DIM, UI_COLOR_BG);
+        display_set_field(data, current, "-- A", UI_COLOR_DIM, UI_COLOR_BG);
+        display_set_field(data, watts, "-- W", UI_COLOR_DIM, UI_COLOR_BG);
+    }
+}
+
+/**
+ * @brief Refresh both power rows and the temperature text, "--" when not current.
  * @param[in,out] data Display data.
  */
 static void display_measurement_texts(psu_display_data_t *data)
 {
     char text[UI_TEXT_LEN];
 
-    if (data->power_ok) {
-        display_format(text, sizeof(text), data->voltage_mv, DISPLAY_VOLTAGE_DECIMALS, "V");
-        display_set_field(data, UI_FIELD_VOLTAGE, text, UI_COLOR_TEXT, UI_COLOR_BG);
-        display_format(text, sizeof(text), data->current_ma, DISPLAY_CURRENT_DECIMALS, "A");
-        display_set_field(data, UI_FIELD_CURRENT, text, UI_COLOR_TEXT, UI_COLOR_BG);
-        display_format(text, sizeof(text), data->power_mw, DISPLAY_POWER_DECIMALS, "W");
-        display_set_field(data, UI_FIELD_POWER, text, UI_COLOR_TEXT, UI_COLOR_BG);
-    }
-    else {
-        display_set_field(data, UI_FIELD_VOLTAGE, "-- V", UI_COLOR_DIM, UI_COLOR_BG);
-        display_set_field(data, UI_FIELD_CURRENT, "-- A", UI_COLOR_DIM, UI_COLOR_BG);
-        display_set_field(data, UI_FIELD_POWER, "-- W", UI_COLOR_DIM, UI_COLOR_BG);
-    }
+    display_power_texts(data, &data->output,
+                        UI_FIELD_OUTPUT_VOLTAGE, UI_FIELD_OUTPUT_CURRENT, UI_FIELD_OUTPUT_POWER);
+    display_power_texts(data, &data->charge,
+                        UI_FIELD_CHARGE_VOLTAGE, UI_FIELD_CHARGE_CURRENT, UI_FIELD_CHARGE_POWER);
 
     if (data->temperature_ok) {
         /* 1/16 degC to m-degC */
@@ -295,8 +314,11 @@ static void display_status_texts(psu_display_data_t *data, const psu_display_sta
         display_set_field(data, UI_FIELD_FAN, "FAN --", UI_COLOR_DIM, UI_COLOR_BG);
     }
 
+    /* relays of the two power rows */
+    display_set_switch_badge(data, UI_FIELD_OUTPUT_RELAY, "RELAY", status->output);
+    display_set_switch_badge(data, UI_FIELD_CHARGE_RELAY, "RELAY", status->charge);
+
     /* ports */
-    display_set_switch_badge(data, UI_FIELD_CHARGE, "CHARGE", status->charge);
     display_set_switch_badge(data, UI_FIELD_AC, "AC", status->ac);
     display_set_switch_badge(data, UI_FIELD_USB_A, "USB-A", status->usb_a);
     display_set_switch_badge(data, UI_FIELD_USB_C, "USB-C", status->usb_c);
@@ -378,11 +400,45 @@ void psu_display_status_init(psu_display_status_t *status)
     status->fpga_fault      = FPGA_FAULT_OVERCURRENT;
     status->battery_percent = -1;
     status->wifi_level      = -1;
-    status->charge          = DISPLAY_SWITCH_OFF;
+    status->output          = DISPLAY_SWITCH_UNKNOWN;
+    status->charge          = DISPLAY_SWITCH_UNKNOWN;
     status->ac              = DISPLAY_SWITCH_OFF;
     status->usb_a           = DISPLAY_SWITCH_OFF;
     status->usb_c           = DISPLAY_SWITCH_OFF;
     status->fan             = DISPLAY_SWITCH_OFF;
+}
+
+/**
+ * @brief Clear the values of one power sensor, marked not current.
+ * @param[out] power Values of one power sensor.
+ */
+static void display_power_init(psu_display_power_t *power)
+{
+    power->voltage_mv = 0;
+    power->current_ma = 0;
+    power->power_mw   = 0;
+    power->ok         = false;
+    power->ms         = 0;
+}
+
+/**
+ * @brief Take one power reading, mark the values not current on an error or when stale.
+ * @param[in,out] power Values of one power sensor.
+ * @param reading       Latest reading of that sensor.
+ * @param now_ms        Current time in ms.
+ */
+static void display_power_update(psu_display_power_t *power, const psu_power_reading_t *reading, uint32_t now_ms)
+{
+    if (reading->valid) {
+        power->voltage_mv = reading->voltage_mv;
+        power->current_ma = reading->current_ma;
+        power->power_mw   = reading->power_mw;
+        power->ok         = true;
+        power->ms         = now_ms;
+    }
+    else if (reading->error || (uint32_t)(now_ms - power->ms) >= DISPLAY_POWER_STALE_MS) {
+        power->ok = false;
+    }
 }
 
 /**
@@ -394,13 +450,10 @@ void psu_display_init(psu_display_data_t *data)
     uint8_t field;
 
     data->temperature     = 0;
-    data->voltage_mv      = 0;
-    data->current_ma      = 0;
-    data->power_mw        = 0;
     data->temperature_ok  = false;
-    data->power_ok        = false;
     data->temperature_ms  = 0;
-    data->power_ms        = 0;
+    display_power_init(&data->output);
+    display_power_init(&data->charge);
     data->refresh_ms      = 0;
     data->battery_percent = -1;
     data->wifi_level      = -1;
@@ -416,30 +469,24 @@ void psu_display_init(psu_display_data_t *data)
 /**
  * @brief Take the latest readings and status, refresh values and texts.
  * @param[in,out] data  Display data.
- * @param power         Latest power reading.
+ * @param output        Latest Sensor A1 reading (charging system path).
+ * @param charge        Latest Sensor A2 reading (PSU charging port path).
  * @param temperature   Latest temperature reading.
  * @param status        System status.
  * @param log           Event log.
  */
 void psu_display_update(psu_display_data_t *data,
-                        const psu_power_reading_t *power,
+                        const psu_power_reading_t *output,
+                        const psu_power_reading_t *charge,
                         const psu_temperature_reading_t *temperature,
                         const psu_display_status_t *status,
                         const psu_event_log_t *log)
 {
     uint32_t now_ms = millis();
 
-    /* voltage, current, power */
-    if (power->valid) {
-        data->voltage_mv = power->voltage_mv;
-        data->current_ma = power->current_ma;
-        data->power_mw   = power->power_mw;
-        data->power_ok   = true;
-        data->power_ms   = now_ms;
-    }
-    else if (power->error || (uint32_t)(now_ms - data->power_ms) >= DISPLAY_POWER_STALE_MS) {
-        data->power_ok = false;
-    }
+    /* voltage, current, power of both rows */
+    display_power_update(&data->output, output, now_ms);
+    display_power_update(&data->charge, charge, now_ms);
 
     /* temperature */
     if (temperature->valid) {

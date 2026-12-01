@@ -33,24 +33,32 @@ typedef struct
     psu_fpga_fault_t     fpga_fault;        /* FPGA fault, valid only in SHUTDOWN / CRITICAL */
     int8_t               battery_percent;   /* 0 to 100, -1 = unknown */
     int8_t               wifi_level;        /* 0 to 3 bars, -1 = no Wi-Fi */
-    psu_display_switch_t charge;            /* charging module, charging the PSU */
+    psu_display_switch_t output;            /* relay 1 (charging system), from the FPGA state */
+    psu_display_switch_t charge;            /* relay 2 (PSU charging port), from the FPGA frames */
     psu_display_switch_t ac;                /* inverter output */
     psu_display_switch_t usb_a;
     psu_display_switch_t usb_c;
     psu_display_switch_t fan;
 } psu_display_status_t;
 
+/* latest values of one power sensor */
+typedef struct
+{
+    int32_t  voltage_mv;
+    int32_t  current_ma;
+    int32_t  power_mw;
+    bool     ok;                                  /* values are current */
+    uint32_t ms;                                  /* time of last update */
+} psu_display_power_t;
+
 /* values prepared for the display */
 typedef struct
 {
     int16_t  temperature;                         /* 1 LSB = 1/16 degC */
-    int32_t  voltage_mv;
-    int32_t  current_ma;
-    int32_t  power_mw;
+    psu_display_power_t output;                   /* Sensor A1, charging system path */
+    psu_display_power_t charge;                   /* Sensor A2, PSU charging port path */
     bool     temperature_ok;                      /* temperature value is current */
-    bool     power_ok;                            /* voltage, current, power values are current */
     uint32_t temperature_ms;                      /* time of last temperature update */
-    uint32_t power_ms;                            /* time of last power update */
     uint32_t refresh_ms;                          /* time of last measurement text refresh */
     int8_t   battery_percent;                     /* battery icon level, -1 = unknown */
     int8_t   wifi_level;                          /* lit Wi-Fi bars, -1 = no Wi-Fi */
@@ -72,7 +80,8 @@ void psu_display_screen_init(void);
 void psu_display_status_init(psu_display_status_t *status);
 void psu_display_init(psu_display_data_t *data);
 void psu_display_update(psu_display_data_t *data,
-                        const psu_power_reading_t *power,
+                        const psu_power_reading_t *output,
+                        const psu_power_reading_t *charge,
                         const psu_temperature_reading_t *temperature,
                         const psu_display_status_t *status,
                         const psu_event_log_t *log);

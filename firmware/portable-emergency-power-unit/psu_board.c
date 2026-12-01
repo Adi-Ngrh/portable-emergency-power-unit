@@ -3,15 +3,18 @@
 #include "psu_temperature_sensor.h"
 
 /**
- * @brief MCU self-test: start Sensor A and DS18B20 A.
+ * @brief MCU self-test: start Sensor A1, Sensor A2 and DS18B20 A.
  * @return true if every sensor responds.
  */
 bool psu_board_init(void)
 {
     bool ok = true;
 
-    /* power sensor (also starts the I2C bus) */
-    if (!psu_power_sensor_init()) {
+    /* power sensors (each also starts its I2C bus) */
+    if (!psu_power_sensor_init(PSU_POWER_SENSOR_A1)) {
+        ok = false;
+    }
+    if (!psu_power_sensor_init(PSU_POWER_SENSOR_A2)) {
         ok = false;
     }
 

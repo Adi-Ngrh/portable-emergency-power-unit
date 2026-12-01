@@ -12,11 +12,18 @@ LED        -> GPIO32
 SDO (MISO) -> not connected
 T_CLK, T_CS, T_DIN, T_DO, T_IRQ -> not connected
 
-INA226 (SENSOR A)
+INA226 #1 (SENSOR A1, I2C bus 1)
 VCC        -> 3V3
 GND        -> GND
 SDA        -> GPIO21
 SCL        -> GPIO22
+A0, A1     -> GND
+
+INA226 #2 (SENSOR A2, I2C bus 2)
+VCC        -> 3V3
+GND        -> GND
+SDA        -> GPIO25
+SCL        -> GPIO26
 A0, A1     -> GND
 
 DS18B20 (A)
@@ -37,3 +44,4 @@ not connected to any ESP32 or FPGA pin, it switches the power of the whole unit
 
 battery > rocker switch > ESP32, FPGA, monitor and sensors
 battery > rocker switch > relay (FPGA pin 40) > charging system
+PSU charging port > relay (FPGA pin 39) > PSU

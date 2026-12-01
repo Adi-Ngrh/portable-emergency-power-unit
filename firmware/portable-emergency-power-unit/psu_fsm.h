@@ -25,12 +25,12 @@ typedef enum
 typedef struct
 {
     uint32_t          now_ms;              /* current time */
-    bool              self_test_passed;    /* Sensor A and DS18B20 A answered (set once, at power-on) */
+    bool              self_test_passed;    /* Sensors A1, A2 and DS18B20 A answered (set once, at power-on) */
     bool              fpga_alive;          /* valid FPGA frame within the link timeout */
     bool              fpga_lost;           /* FPGA frames stopped or never came */
     psu_fpga_state_t  fpga_state;          /* FPGA state from the last frame, enum from psu_fpga_link.h */
-    bool              trip_hard_request;   /* from FEE: overcurrent or overvoltage on Sensor A */
-    bool              trip_soft_request;   /* from FEE: undervoltage or overtemperature on Sensor A / DS18B20 A */
+    bool              trip_hard_request;   /* from FEE: overcurrent or overvoltage on Sensor A1 */
+    bool              trip_soft_request;   /* from FEE: undervoltage or overtemperature on Sensor A1 / DS18B20 A */
     bool              warning_request;     /* from FEE: sensor failure, battery low or fan failure */
     bool              recovery_clear;      /* from FEE: the SHUTDOWN causes have cleared with margin */
 } psu_fsm_inputs_t;

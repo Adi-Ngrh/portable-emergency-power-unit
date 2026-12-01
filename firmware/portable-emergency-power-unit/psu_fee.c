@@ -8,17 +8,21 @@
 
 /* ==================== FAULT LIMITS (tweak here, keep the shared ones equal to fee.sv) ==================== */
 
-/* battery voltage, LiFePO4 4 cells: 13.5 V full at rest, up to 14.6 V while charging, 11.6 V empty */
+/* battery voltage, LiFePO4 4 cells: 13.5 V full at rest, up to 14.6 V while charging, BMS cuts off near 11.6 V */
 #define FEE_OVERVOLTAGE_SET_MV      14800L  /* trip at or above (mV), above the 14.6 V charging voltage */
 #define FEE_OVERVOLTAGE_CLEAR_MV    14400L  /* release below (mV) */
-#define FEE_UNDERVOLTAGE_SET_MV     11600L  /* trip at or below (mV), battery empty (4 x 2.9 V) */
-#define FEE_UNDERVOLTAGE_CLEAR_MV   12000L  /* release above (mV), also the recovery margin */
-#define FEE_BATTERY_LOW_SET_MV      12000L  /* warn at or below (mV), ASSUMPTION, MCU only */
-#define FEE_BATTERY_LOW_CLEAR_MV    12400L  /* release above (mV), ASSUMPTION, MCU only */
+#define FEE_UNDERVOLTAGE_SET_MV     12000L  /* trip at or below (mV), opens relay 1 well before the BMS cuts off, ASSUMPTION */
+#define FEE_UNDERVOLTAGE_CLEAR_MV   13000L  /* release above (mV), only reachable by charging, also the recovery margin, ASSUMPTION */
+#define FEE_BATTERY_LOW_SET_MV      12800L  /* warn at or below (mV), ASSUMPTION, MCU only */
+#define FEE_BATTERY_LOW_CLEAR_MV    13000L  /* release above (mV), ASSUMPTION, MCU only */
 
 /* current, checked in both directions (charging and discharging) */
 #define FEE_OVERCURRENT_SET_MA      20000L  /* trip at or above (mA), GUESS: confirm with the team */
 #define FEE_OVERCURRENT_CLEAR_MA    18000L  /* release below (mA) */
+
+/* PSU charging port (Sensor A2), keep equal to fee.sv */
+#define FEE_CHARGE_OVERCURRENT_MA   10000L  /* charge stop at or above this charge current (mA), ASSUMPTION */
+#define FEE_CHARGER_DETECT_MV       13000L  /* charger counts as unplugged below this port voltage (mV), ASSUMPTION */
 
 /* readings beyond a voltage/current limit needed to trip (one reading every ~40 ms) */
 #define FEE_POWER_READING_COUNT     3U
@@ -115,6 +119,9 @@ static void fee_priority_encoder(psu_fee_t *fee, bool sensor_failure, bool fan_f
     else if (fee->undervoltage_valid) {
         fee->out.fault_code = FEE_CODE_UNDERVOLTAGE;
     }
+    else if (fee->charge_stop_latched) {
+        fee->out.fault_code = FEE_CODE_CHARGE_OVERCURRENT;
+    }
     else if (sensor_failure) {
         fee->out.fault_code = FEE_CODE_SENSOR_FAILURE;
     }
@@ -157,10 +164,14 @@ void psu_fee_init(psu_fee_t *fee)
     fee->overtemperature_count      = 0;
     fee->overtemperature_valid      = false;
 
+    fee->charge_overcurrent_count   = 0;
+    fee->charge_stop_latched        = false;
+
     fee->out.trip_hard      = false;
     fee->out.trip_soft      = false;
     fee->out.warning        = false;
     fee->out.recovery_clear = false;
+    fee->out.charge_stop    = false;
     fee->out.fault_code     = FEE_CODE_NONE;
 }
 
@@ -176,7 +187,8 @@ void psu_fee_update(psu_fee_t *fee, const psu_fee_inputs_t *in)
     bool     sensor_failure;
 
     /* a read error that lasts counts as a sensor failure */
-    sensor_failure = fee_debounce_update(&fee->sensor_failure, in->power_error || in->temperature_error,
+    sensor_failure = fee_debounce_update(&fee->sensor_failure,
+                                         in->power_error || in->charge_error || in->temperature_error,
                                          now_ms, FEE_SENSOR_FAILURE_DEBOUNCE_MS);
 
     /* voltage and current: hysteresis, then N consecutive readings beyond the limit */
@@ -239,10 +251,23 @@ void psu_fee_update(psu_fee_t *fee, const psu_fee_inputs_t *in)
     }
     fee->overtemperature_valid = (fee->overtemperature_count >= FEE_OVERTEMP_READING_COUNT);
 
+    /* charge overcurrent: N consecutive readings, then charge stop until the charger is unplugged */
+    if (in->charge_valid) {
+        fee_count_reading(&fee->charge_overcurrent_count, in->charge_current_ma >= FEE_CHARGE_OVERCURRENT_MA,
+                          FEE_POWER_READING_COUNT);
+        if (fee->charge_overcurrent_count >= FEE_POWER_READING_COUNT) {
+            fee->charge_stop_latched = true;
+        }
+        else if (in->charge_voltage_mv < FEE_CHARGER_DETECT_MV) {
+            fee->charge_stop_latched = false;
+        }
+    }
+    fee->out.charge_stop = fee->charge_stop_latched;
+
     /* fault classes */
     fee->out.trip_hard = fee->overcurrent_valid || fee->overvoltage_valid;
     fee->out.trip_soft = fee->undervoltage_valid || fee->overtemperature_valid;
-    fee->out.warning   = sensor_failure || fee->battery_low_valid || in->fan_failure;
+    fee->out.warning   = sensor_failure || fee->battery_low_valid || in->fan_failure || fee->charge_stop_latched;
 
     /* recovery guard: the release levels are the margin, and the readings must be trustworthy */
     fee->out.recovery_clear = !fee->undervoltage_under_limit && !fee->overtemperature_over_limit && !sensor_failure;

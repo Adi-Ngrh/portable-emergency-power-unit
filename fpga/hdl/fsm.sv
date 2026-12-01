@@ -1,9 +1,10 @@
 `timescale 1ns / 1ps
 
-// power-state machine: the FPGA is the primary protection and the only one that drives the relay
+// power-state machine: the FPGA is the primary protection and the only one that drives the relays
 module power_state_machine #(
     parameter CLK_FREQ_HZ,
-    parameter SOFT_START_MS = 500  // time in BOOT with the relay closed before NORMAL
+    parameter SOFT_START_MS  = 500,    // time in BOOT with relay 1 closed before NORMAL
+    parameter CHARGE_DONE_MS = 10_000  // relay 2 opens after the charge current stays low this long
 )(
     input  logic clk,
     input  logic reset_n,
@@ -11,19 +12,25 @@ module power_state_machine #(
     // from mcu_link
     input  logic mcu_alive,          // a valid ESP32 frame arrived within the link timeout
     input  logic [1:0] mcu_cmd,      // command from the ESP32
+    input  logic mcu_charge_stop,    // ESP32 asks to stop charging
 
     // from fault_event_engine
-    input  logic sensors_ok,         // Sensor B and DS18B20 B answered and no sensor failure
+    input  logic sensors_ok,         // installed sensors answered and no sensor failure
     input  logic critical_fault,     // overcurrent, overvoltage or sensor failure
     input  logic shutdown_fault,     // undervoltage or overtemperature
     input  logic [2:0] fee_fault_code,  // highest active FEE fault
+    input  logic charger_present,    // charger voltage on the PSU charging port
+    input  logic battery_full,       // battery at or above the recharge voltage
+    input  logic charge_current_low, // charge current below the charge-done level
+    input  logic charge_overcurrent, // charge current too high
 
     // to mcu_link
     output logic [2:0] state_code,   // current state, sent to the ESP32
     output logic [2:0] fault_code,   // cause of SHUTDOWN or CRITICAL, sent to the ESP32
 
     // pins
-    output logic relay_en,           // high = relay closed (main system on)
+    output logic relay_en,           // high = relay 1 closed (charging system on)
+    output logic relay2_en,          // high = relay 2 closed (PSU charging port connected)
     output logic buzzer,             // high in CRITICAL
     output logic status_led          // high in NORMAL
 );
@@ -47,14 +54,17 @@ localparam logic [1:0] CMD_RESET     = 2'b11;  // leave SHUTDOWN if the own sens
 localparam logic [2:0] FAULT_MCU_LOST = 3'b011;  // ESP32 frames lost
 localparam logic [2:0] FAULT_MCU_TRIP = 3'b110;  // the ESP32 asked for the trip (spare code, ASSUMPTION)
 
-// soft-start time in clock cycles
-localparam logic [31:0] soft_start_cycles = SOFT_START_MS * (CLK_FREQ_HZ / 1_000);
+// soft-start and charge-done times in clock cycles
+localparam logic [31:0] soft_start_cycles  = SOFT_START_MS * (CLK_FREQ_HZ / 1_000);
+localparam logic [31:0] charge_done_cycles = CHARGE_DONE_MS * (CLK_FREQ_HZ / 1_000);
 
 state_e current_state;
 state_e next_state;
 logic [2:0] fault_code_next;
 logic [31:0] soft_start_counter;  // clock cycles spent in BOOT
-logic running;                    // BOOT, NORMAL or SHUTDOWN: the states where faults are checked
+logic running;                    // BOOT, NORMAL or SHUTDOWN: the states where faults are checked and charging is allowed
+logic [31:0] charge_done_counter; // clock cycles with relay 2 closed and the charge current low
+logic charge_stop_latched;        // charge overcurrent or ESP32 stop, cleared when the charger is unplugged
 
 assign running = (current_state == STATE_BOOT || current_state == STATE_NORMAL || current_state == STATE_SHUTDOWN);
 
@@ -169,5 +179,48 @@ always_ff @(posedge clk or negedge reset_n) begin
 end
 
 assign state_code = current_state;
+
+
+
+
+
+// relay 2: closes when a charger is plugged in and the battery is not full, opens when charging is done or not allowed
+always_ff @(posedge clk or negedge reset_n) begin
+    if (!reset_n) begin
+        relay2_en <= 1'b0;
+        charge_done_counter <= 32'd0;
+        charge_stop_latched <= 1'b0;
+    end
+    else begin
+        // charge stop stays until the charger is unplugged (port voltage gone with relay 2 open)
+        if (charge_overcurrent || mcu_charge_stop) begin
+            charge_stop_latched <= 1'b1;
+        end
+        else if (!relay2_en && !charger_present) begin
+            charge_stop_latched <= 1'b0;
+        end
+
+        // charge-done timer
+        if (relay2_en && charge_current_low) begin
+            if (charge_done_counter < charge_done_cycles) begin
+                charge_done_counter <= charge_done_counter + 1'b1;
+            end
+        end
+        else begin
+            charge_done_counter <= 32'd0;
+        end
+
+        // relay 2
+        if (!running || charge_stop_latched || charge_overcurrent || mcu_charge_stop) begin
+            relay2_en <= 1'b0;
+        end
+        else if (relay2_en && charge_done_counter >= charge_done_cycles) begin
+            relay2_en <= 1'b0;
+        end
+        else if (!relay2_en && charger_present && !battery_full) begin
+            relay2_en <= 1'b1;
+        end
+    end
+end
 
 endmodule

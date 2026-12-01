@@ -1,11 +1,16 @@
 WIRING TO TANG NANO 4K
 
-INA226 (SENSOR B)
+INA219 #1 (SENSOR B1, I2C bus 1)
 VCC        -> 3V3
 GND        -> GND
 SDA        -> pin 46
 SCL        -> pin 44
-A0, A1     -> GND
+
+INA219 #2 (SENSOR B2, I2C bus 2)
+VCC        -> 3V3
+GND        -> GND
+SDA        -> pin 47
+SCL        -> pin 48
 
 DS18B20 (B)
 VDD        -> 3V3
@@ -17,11 +22,14 @@ UART_TX    -> pin 41 (to ESP32 GPIO35)
 UART_RX    -> pin 42 (from ESP32 GPIO13)
 GND        -> ESP32 GND
 
-RELAY
+RELAY (CHARGING SYSTEM)
 RELAY_EN   -> pin 40 (relay driver)
 
+RELAY (PSU CHARGING PORT)
+RELAY2_EN  -> pin 39 (relay driver)
+
 BUZZER
-BUZZER     -> pin 39 (buzzer driver)
+BUZZER     -> pin 33 (buzzer driver)
 
 STATUS LED
 on-board LED (pin 10), no wire

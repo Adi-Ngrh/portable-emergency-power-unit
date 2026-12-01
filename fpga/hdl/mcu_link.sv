@@ -17,9 +17,11 @@ module mcu_link #(
     // status sent to the ESP32
     input  logic [2:0] state_code,
     input  logic [2:0] fault_code,
+    input  logic relay2_en,      // relay 2 (PSU charging port) state
 
     // command received from the ESP32
     output logic [1:0] mcu_cmd,  // last valid command, 00 (none) while the ESP32 is lost
+    output logic mcu_charge_stop,  // ESP32 asks to stop charging (open relay 2), 0 while the ESP32 is lost
     output logic mcu_alive       // a valid ESP32 frame arrived within LINK_TIMEOUT_MS
 );
 
@@ -59,7 +61,7 @@ logic rx_byte_valid;
 // transmit registers
 tx_state_e tx_state;
 logic [31:0] frame_counter;    // clock cycles since the last frame started
-logic [7:0] tx_data_byte;      // state and fault code of the frame being sent
+logic [7:0] tx_data_byte;      // state, fault code and relay 2 state of the frame being sent
 logic [1:0] tx_byte_index;     // 0 = header, 1 = data, 2 = checksum
 
 // receive registers
@@ -137,7 +139,7 @@ always_ff @(posedge clk or negedge reset_n) begin
         case (tx_state)
             TX_IDLE: begin
                 if (frame_counter == FRAME_PERIOD_CYCLES - 1) begin
-                    tx_data_byte <= {state_code, fault_code, 2'b00};  // state and fault are taken once per frame
+                    tx_data_byte <= {state_code, fault_code, relay2_en, 1'b0};  // taken once per frame
                     tx_byte_index <= 2'd0;
                     tx_state <= TX_START;
                 end
@@ -185,6 +187,7 @@ always_ff @(posedge clk or negedge reset_n) begin
         link_counter <= 32'd0;
         frame_seen <= 1'b0;
         mcu_cmd <= CMD_NONE;
+        mcu_charge_stop <= 1'b0;
         mcu_alive <= 1'b0;
     end
     else begin
@@ -194,6 +197,7 @@ always_ff @(posedge clk or negedge reset_n) begin
         end
         else begin
             mcu_cmd <= CMD_NONE;
+            mcu_charge_stop <= 1'b0;
         end
 
         if (frame_seen && link_counter < LINK_TIMEOUT_CYCLES) begin
@@ -212,7 +216,7 @@ always_ff @(posedge clk or negedge reset_n) begin
                 end
 
                 RX_WAIT_COMMAND: begin
-                    if (rx_byte[7:2] == 6'd0) begin
+                    if (rx_byte[7:3] == 5'd0) begin
                         rx_command_byte <= rx_byte;
                         rx_state <= RX_WAIT_CHECK;
                     end
@@ -227,6 +231,7 @@ always_ff @(posedge clk or negedge reset_n) begin
                 RX_WAIT_CHECK: begin
                     if (rx_byte == (MCU_HEADER ^ rx_command_byte)) begin
                         mcu_cmd <= rx_command_byte[1:0];
+                        mcu_charge_stop <= rx_command_byte[2];
                         frame_seen <= 1'b1;
                         link_counter <= 32'd0;
                         rx_state <= RX_WAIT_HEADER;

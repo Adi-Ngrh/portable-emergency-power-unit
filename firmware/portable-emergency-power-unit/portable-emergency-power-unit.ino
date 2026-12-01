@@ -48,7 +48,8 @@
 /* sensor readings, sensor task -> control task and display task */
 typedef struct
 {
-    psu_power_reading_t       power;
+    psu_power_reading_t       power;        /* Sensor A1, charging system path */
+    psu_power_reading_t       charge;       /* Sensor A2, PSU charging port path */
     psu_temperature_reading_t temperature;
 } psu_sensor_readings_t;
 
@@ -193,20 +194,25 @@ static void control_update(void)
     /* newest readings, without one nothing is new this update (error flags kept) */
     if (xQueueReceive(g_control_readings_queue, &g_control_readings, 0) != pdTRUE) {
         g_control_readings.power.valid       = false;
+        g_control_readings.charge.valid      = false;
         g_control_readings.temperature.valid = false;
     }
 
-    /* FPGA link: send the last command, read the FPGA frames */
-    psu_fpga_link_update(g_fsm.out.send_frames, g_fsm.out.cmd, &g_fpga);
+    /* FPGA link: send the last command and charge stop, read the FPGA frames */
+    psu_fpga_link_update(g_fsm.out.send_frames, g_fsm.out.cmd, g_fee.out.charge_stop, &g_fpga);
 
     /* the main system (and the fan) is on in NORMAL and WARNING */
     main_system_on = (g_fsm.state == FSM_STATE_NORMAL || g_fsm.state == FSM_STATE_WARNING);
 
-    /* Sensor A, DS18B20 A and fan tach -> FEE */
+    /* Sensor A1, Sensor A2, DS18B20 A and fan tach -> FEE */
     g_fee_in.voltage_mv        = g_control_readings.power.voltage_mv;
     g_fee_in.current_ma        = g_control_readings.power.current_ma;
     g_fee_in.power_valid       = g_control_readings.power.valid;
     g_fee_in.power_error       = g_control_readings.power.error;
+    g_fee_in.charge_voltage_mv = g_control_readings.charge.voltage_mv;
+    g_fee_in.charge_current_ma = g_control_readings.charge.current_ma;
+    g_fee_in.charge_valid      = g_control_readings.charge.valid;
+    g_fee_in.charge_error      = g_control_readings.charge.error;
     g_fee_in.temperature       = g_control_readings.temperature.temperature;
     g_fee_in.temperature_valid = g_control_readings.temperature.valid;
     g_fee_in.temperature_error = g_control_readings.temperature.error;
@@ -248,7 +254,33 @@ static void control_update(void)
     g_display_status.fpga_state = g_fpga.state;
     g_display_status.fpga_fault = g_fpga.fault;
 
-    /* battery level from the Sensor A voltage, unknown on a read error */
+    /* OUTPUT relay badge: relay 1 is closed in FPGA BOOT and NORMAL, unknown while the FPGA is not answering */
+    if (g_fpga.alive) {
+        if (g_fpga.state == FPGA_STATE_BOOT || g_fpga.state == FPGA_STATE_NORMAL) {
+            g_display_status.output = DISPLAY_SWITCH_ON;
+        }
+        else {
+            g_display_status.output = DISPLAY_SWITCH_OFF;
+        }
+    }
+    else {
+        g_display_status.output = DISPLAY_SWITCH_UNKNOWN;
+    }
+
+    /* CHARGING relay badge: relay 2 state from the FPGA, unknown while the FPGA is not answering */
+    if (g_fpga.alive) {
+        if (g_fpga.relay2_closed) {
+            g_display_status.charge = DISPLAY_SWITCH_ON;
+        }
+        else {
+            g_display_status.charge = DISPLAY_SWITCH_OFF;
+        }
+    }
+    else {
+        g_display_status.charge = DISPLAY_SWITCH_UNKNOWN;
+    }
+
+    /* battery level from the Sensor A1 voltage, unknown on a read error */
     if (g_control_readings.power.error) {
         g_display_status.battery_percent = -1;
     }
@@ -292,7 +324,8 @@ static void sensor_task(void *param)
     for (;;) {
         /* sensors only after a passed self-test, temperature only once the DS18B20 is soldered */
         if (self_test_ok) {
-            psu_power_read(&g_sensor_readings.power);
+            psu_power_read(PSU_POWER_SENSOR_A1, &g_sensor_readings.power);
+            psu_power_read(PSU_POWER_SENSOR_A2, &g_sensor_readings.charge);
             if (DS18B20_INSTALLED) {
                 psu_temperature_read(&g_sensor_readings.temperature);
             }
@@ -340,6 +373,7 @@ static void display_task(void *param)
         if (xQueueReceive(g_display_readings_queue, &g_display_readings,
                           pdMS_TO_TICKS(DISPLAY_WAIT_MS)) != pdTRUE) {
             g_display_readings.power.valid       = false;
+            g_display_readings.charge.valid      = false;
             g_display_readings.temperature.valid = false;
         }
 
@@ -347,7 +381,8 @@ static void display_task(void *param)
         xQueuePeek(g_status_report_queue, &g_display_report, 0);
 
         /* readings -> display, then redraw at most one changed element */
-        psu_display_update(&g_display, &g_display_readings.power, &g_display_readings.temperature,
+        psu_display_update(&g_display, &g_display_readings.power, &g_display_readings.charge,
+                           &g_display_readings.temperature,
                            &g_display_report.status, &g_display_report.log);
         psu_display_ui_draw_next(&g_display);
     }

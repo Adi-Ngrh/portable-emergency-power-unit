@@ -1,10 +1,12 @@
 `timescale 1ns / 1ps
 
-// DS18B20 temperature reader over 1-Wire (single sensor on the line, externally powered)
+// DS18B20 temperature reader over 1-Wire (two sensors on the line, externally powered), gives the higher temperature
 module ds18b20_reader #(
     parameter CLK_FREQ_HZ,
     parameter CONVERSION_TIME_MS = 94,     // time to wait for a temperature conversion (93.75 ms = DS18B20 worst case at 9-bit)
-    parameter RESOLUTION_CONFIG  = 8'h1F   // configuration register written every cycle (0x1F = 9-bit, 0.5 °C steps)
+    parameter RESOLUTION_CONFIG  = 8'h1F,  // configuration register written every cycle (0x1F = 9-bit, 0.5 °C steps)
+    parameter logic [63:0] SENSOR_1_ID = 64'h28_00_00_00_00_00_00_00,  // PLACEHOLDER: 64-bit ID of DS18B20 B1, in the order the ESP32 prints it (28 first)
+    parameter logic [63:0] SENSOR_2_ID = 64'h28_00_00_00_00_00_00_00   // PLACEHOLDER: 64-bit ID of DS18B20 B2, in the order the ESP32 prints it (28 first)
 )(
     input  logic clk,
     input  logic reset_n,
@@ -13,13 +15,14 @@ module ds18b20_reader #(
     inout  wire  dq,
 
     // output signals
-    output logic signed [15:0] temperature,  // signed, 1 LSB = 1/16 °C
-    output logic temperature_valid,          // high for 1 clock when a new good reading is available
-    output logic temperature_error           // high while the last attempt failed (no sensor, line stuck low, CRC error)
+    output logic signed [15:0] temperature,  // higher of the two sensors, signed, 1 LSB = 1/16 °C
+    output logic temperature_valid,          // high for 1 clock when a new good reading of both sensors is available
+    output logic temperature_error           // high while the last attempt failed (a sensor missing, line stuck low, CRC error)
 );
 
 // DS18B20 commands
-localparam logic [7:0] CMD_SKIP_ROM        = 8'hCC;
+localparam logic [7:0] CMD_SKIP_ROM        = 8'hCC;  // next command goes to every sensor
+localparam logic [7:0] CMD_MATCH_ROM       = 8'h55;  // next command goes to the sensor whose 64-bit ID follows
 localparam logic [7:0] CMD_CONVERT_T       = 8'h44;
 localparam logic [7:0] CMD_READ_SCRATCHPAD  = 8'hBE;
 localparam logic [7:0] CMD_WRITE_SCRATCHPAD = 8'h4E;
@@ -58,10 +61,11 @@ typedef enum logic [3:0]
     SEQ_CONVERT_T        = 4'd7,   // sending Convert T command
     SEQ_WAIT_CONVERSION  = 4'd8,   // waiting for the sensor to finish converting
     SEQ_RESET_3          = 4'd9,   // reset before reading the result
-    SEQ_SKIP_ROM_3       = 4'd10,  // sending Skip ROM command
-    SEQ_READ_SCRATCHPAD  = 4'd11,  // sending Read Scratchpad command
-    SEQ_READ_DATA        = 4'd12,  // reading the 9 scratchpad bytes
-    SEQ_CHECK_CRC        = 4'd13   // checking CRC and updating the outputs
+    SEQ_MATCH_ROM        = 4'd10,  // sending Match ROM command
+    SEQ_SEND_ID          = 4'd11,  // sending the 8 ID bytes of the sensor being read
+    SEQ_READ_SCRATCHPAD  = 4'd12,  // sending Read Scratchpad command
+    SEQ_READ_DATA        = 4'd13,  // reading the 9 scratchpad bytes
+    SEQ_CHECK_CRC        = 4'd14   // checking CRC, then the next sensor or the outputs
 } seq_state_e;
 
 // synchronizer registers for the data pin
@@ -98,12 +102,32 @@ logic [3:0] byte_index;         // which scratchpad byte is being written (0 to 
 logic [7:0] temperature_low_byte;
 logic [7:0] temperature_high_byte;
 logic [7:0] config_byte;        // scratchpad byte 4, its lowest 5 bits are always 1 on a real DS18B20
+logic reading_sensor_2;         // 0 = reading sensor 1, 1 = reading sensor 2
+logic [63:0] sensor_id;         // ID of the sensor being read
+logic [63:0] id_shift;          // ID bytes still to send, the next one is in the top byte (family code 28 goes first)
+logic signed [15:0] scratchpad_temperature;  // temperature of the sensor just read
+logic signed [15:0] sensor_1_temperature;    // good reading of sensor 1 in this cycle
 
 // CRC registers
 logic [7:0] crc;
 logic crc_clear;
 
 assign op_read_byte = shift_reg;
+assign scratchpad_temperature = {temperature_high_byte, temperature_low_byte};
+
+
+
+
+
+// ID of the sensor being read
+always_comb begin
+    if (reading_sensor_2) begin
+        sensor_id = SENSOR_2_ID;
+    end
+    else begin
+        sensor_id = SENSOR_1_ID;
+    end
+end
 
 
 
@@ -252,7 +276,7 @@ end
 
 
 
-// sequence FSM: reset, write resolution, reset, convert, wait, reset, read scratchpad, check CRC, repeat
+// sequence FSM: reset, write resolution, reset, convert both, wait, then per sensor reset, match ID, read scratchpad, check CRC
 always_ff @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
         seq_state <= SEQ_START;
@@ -264,6 +288,9 @@ always_ff @(posedge clk or negedge reset_n) begin
         temperature_low_byte <= 8'd0;
         temperature_high_byte <= 8'd0;
         config_byte <= 8'd0;
+        reading_sensor_2 <= 1'b0;
+        id_shift <= 64'd0;
+        sensor_1_temperature <= 16'sd0;
         crc_clear <= 1'b0;
         temperature <= 16'sd0;
         temperature_valid <= 1'b0;
@@ -370,6 +397,7 @@ always_ff @(posedge clk or negedge reset_n) begin
             SEQ_CONVERT_T: begin
                 if (op_done) begin
                     wait_counter <= 32'd0;
+                    reading_sensor_2 <= 1'b0;
                     seq_state <= SEQ_WAIT_CONVERSION;
                 end
             end
@@ -395,9 +423,9 @@ always_ff @(posedge clk or negedge reset_n) begin
                 if (op_done) begin
                     if (presence_detected) begin
                         op_type <= OP_WRITE_BYTE;
-                        op_write_byte <= CMD_SKIP_ROM;
+                        op_write_byte <= CMD_MATCH_ROM;
                         op_start <= 1'b1;
-                        seq_state <= SEQ_SKIP_ROM_3;
+                        seq_state <= SEQ_MATCH_ROM;
                     end
                     else begin
                         temperature_error <= 1'b1;  // no sensor answered
@@ -406,12 +434,32 @@ always_ff @(posedge clk or negedge reset_n) begin
                 end
             end
 
-            SEQ_SKIP_ROM_3: begin
+            SEQ_MATCH_ROM: begin
                 if (op_done) begin
+                    byte_index <= 4'd0;
                     op_type <= OP_WRITE_BYTE;
-                    op_write_byte <= CMD_READ_SCRATCHPAD;
+                    op_write_byte <= sensor_id[63:56];  // first ID byte
+                    id_shift <= {sensor_id[55:0], 8'd0};
                     op_start <= 1'b1;
-                    seq_state <= SEQ_READ_SCRATCHPAD;
+                    seq_state <= SEQ_SEND_ID;
+                end
+            end
+
+            SEQ_SEND_ID: begin
+                if (op_done) begin
+                    if (byte_index == 4'd7) begin
+                        op_type <= OP_WRITE_BYTE;
+                        op_write_byte <= CMD_READ_SCRATCHPAD;
+                        op_start <= 1'b1;
+                        seq_state <= SEQ_READ_SCRATCHPAD;  // all 8 ID bytes sent
+                    end
+                    else begin
+                        byte_index <= byte_index + 1'b1;
+                        op_type <= OP_WRITE_BYTE;
+                        op_write_byte <= id_shift[63:56];  // next ID byte
+                        id_shift <= {id_shift[55:0], 8'd0};
+                        op_start <= 1'b1;
+                    end
                 end
             end
 
@@ -449,16 +497,31 @@ always_ff @(posedge clk or negedge reset_n) begin
             end
 
             SEQ_CHECK_CRC: begin
-                // CRC over all 9 bytes is 0 when data is correct, config check rejects all-zero data (line stuck low)
-                if (crc == 8'd0 && config_byte[4:0] == 5'b11111) begin
-                    temperature <= {temperature_high_byte, temperature_low_byte};
-                    temperature_valid <= 1'b1;
-                    temperature_error <= 1'b0;
+                // CRC over all 9 bytes is 0 when data is correct, config check rejects all-zero or all-one data (stuck line, wrong ID)
+                if (crc == 8'd0 && config_byte[4:0] == 5'b11111 && config_byte != 8'hFF) begin
+                    if (!reading_sensor_2) begin
+                        sensor_1_temperature <= scratchpad_temperature;
+                        reading_sensor_2 <= 1'b1;
+                        op_type <= OP_RESET;
+                        op_start <= 1'b1;
+                        seq_state <= SEQ_RESET_3;  // now read sensor 2
+                    end
+                    else begin
+                        if (scratchpad_temperature > sensor_1_temperature) begin
+                            temperature <= scratchpad_temperature;
+                        end
+                        else begin
+                            temperature <= sensor_1_temperature;
+                        end
+                        temperature_valid <= 1'b1;
+                        temperature_error <= 1'b0;
+                        seq_state <= SEQ_START;
+                    end
                 end
                 else begin
                     temperature_error <= 1'b1;  // bad data, keep the previous temperature
+                    seq_state <= SEQ_START;
                 end
-                seq_state <= SEQ_START;
             end
 
             default: begin

@@ -189,6 +189,7 @@ const char *psu_event_log_fault_name(psu_fee_code_t code)
     case FEE_CODE_BATTERY_LOW:     return "BATTERY LOW";
     case FEE_CODE_FAN_FAILURE:     return "FAN FAIL";
     case FEE_CODE_FPGA_TIMEOUT:    return "PROTECTION CHIP FAULT";
+    case FEE_CODE_CHARGE_OVERCURRENT: return "CHARGE OVERCURRENT";
     default:                       return "UNKNOWN";
     }
 }
@@ -230,6 +231,7 @@ psu_event_level_t psu_event_log_fault_level(psu_fee_code_t code)
     case FEE_CODE_SENSOR_FAILURE:
     case FEE_CODE_BATTERY_LOW:
     case FEE_CODE_FAN_FAILURE:
+    case FEE_CODE_CHARGE_OVERCURRENT:
         return EVENT_LEVEL_WARNING;
     default:
         return EVENT_LEVEL_INFO;

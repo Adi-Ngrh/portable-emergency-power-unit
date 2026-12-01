@@ -2,7 +2,7 @@
 
 /* battery voltage range, 4 cells */
 #define BATTERY_FULL_MV   13500L   /* shown as 100%, above is still 100% */
-#define BATTERY_EMPTY_MV  11600L   /* shown as 0%, 4 cells x 2.9 V */
+#define BATTERY_EMPTY_MV  12000L   /* shown as 0%, the undervoltage trip level (relay 1 opens) */
 
 /**
  * @brief Battery level from the battery voltage, a straight line from empty to full.
