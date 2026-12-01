@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// INA226 bus voltage and current reader over I2C (uses i2c_master.v from alexforencich/verilog-i2c, MIT license)
+// INA226 bus voltage and current reader over I2C, uses i2c_master.v by Alex Forencich (https://github.com/alexforencich/verilog-i2c, MIT license, unmodified)
 module ina226_reader #(
     parameter CLK_FREQ_HZ,
     parameter I2C_FREQ_HZ           = 100_000,  // I2C clock speed (INA226 supports up to 400 kHz)
