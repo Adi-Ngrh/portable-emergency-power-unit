@@ -8,6 +8,7 @@ despro_mcp/
 fpga/quartus/
 fpga/gowin/
 fpga/docs/
+fpga/testbench/rtl_simulation
 
 fpga/**/work/
 fpga/**/rtl_work/
