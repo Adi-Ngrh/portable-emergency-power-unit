@@ -44,4 +44,4 @@ not connected to any ESP32 or FPGA pin, it switches the power of the whole unit
 
 battery > rocker switch > ESP32, FPGA, monitor and sensors
 battery > rocker switch > relay (FPGA pin 40) > charging system
-PSU charging port > relay (FPGA pin 39) > PSU
+PSU charging port > relay (FPGA pin 39) > battery
