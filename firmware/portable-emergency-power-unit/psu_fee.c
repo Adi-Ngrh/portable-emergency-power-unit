@@ -17,7 +17,7 @@
 #define FEE_BATTERY_LOW_CLEAR_MV    13000L  /* release above (mV), ASSUMPTION, MCU only */
 
 /* current, checked in both directions (charging and discharging) */
-#define FEE_OVERCURRENT_SET_MA      20000L  /* trip at or above (mA), GUESS: confirm with the team */
+#define FEE_OVERCURRENT_SET_MA      30000L  /* trip at or above (mA), GUESS: confirm with the team */
 #define FEE_OVERCURRENT_CLEAR_MA    18000L  /* release below (mA) */
 
 /* PSU charging port (Sensor A2), keep equal to fee.sv */
