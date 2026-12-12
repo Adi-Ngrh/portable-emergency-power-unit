@@ -10,7 +10,7 @@ module fault_event_engine #(
     parameter OVERVOLTAGE_CLEAR_MV  = 14_400,  // overvoltage releases below this bus voltage (mV), must be lower than OVERVOLTAGE_SET_MV
     parameter UNDERVOLTAGE_SET_MV   = 12_000,  // undervoltage trips at or below this bus voltage (mV), opens relay 1 well before the BMS cuts off (ASSUMPTION)
     parameter UNDERVOLTAGE_CLEAR_MV = 13_000,  // undervoltage releases above this bus voltage (mV), only reachable by charging (ASSUMPTION)
-    parameter OVERCURRENT_SET_MA    = 20_000,  // overcurrent trips at or above this current in either direction (mA), GUESS: confirm with the team
+    parameter OVERCURRENT_SET_MA    = 30_000,  // overcurrent trips at or above this current in either direction (mA), GUESS: confirm with the team
     parameter OVERCURRENT_CLEAR_MA  = 18_000,  // overcurrent releases below this current (mA), must be lower than OVERCURRENT_SET_MA
     parameter CHARGER_DETECT_MV     = 13_000,  // charger present when the charging port voltage is at or above this (mV, ASSUMPTION)
     parameter RECHARGE_MV           = 13_400,  // battery counts as full at or above this voltage, relay 2 closes only below it (mV, ASSUMPTION)

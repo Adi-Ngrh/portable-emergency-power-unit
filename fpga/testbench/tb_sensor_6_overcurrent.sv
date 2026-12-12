@@ -2,7 +2,7 @@
  * Group B case 6: overcurrent on Sensor B1
  *
  * Expected:
- *   - Sensor B1 measures 21 A (limit 20 A).
+ *   - Sensor B1 measures 31 A (limit 30 A).
  *   - After 3 readings in a row over the limit the FPGA goes to CRITICAL with fault code 000.
  *   - Relay 1 opens, the buzzer turns on.
  */
@@ -308,8 +308,8 @@ initial begin
     esp32_sending = 1'b1;
     @(posedge status_led);
 
-    // Sensor B1 measures 21 A (limit 20 A): CRITICAL after 3 readings in a row, relay 1 opens
-    b1_current_ma = 16'sd21000;
+    // Sensor B1 measures 31 A (limit 30 A): CRITICAL after 3 readings in a row, relay 1 opens
+    b1_current_ma = 16'sd31000;
     @(negedge relay_en);
     check(dut.u_fee.overcurrent_counter == 3, "relay 1 opened after 3 readings over the limit");
     wait_fpga_frame_after($realtime);
